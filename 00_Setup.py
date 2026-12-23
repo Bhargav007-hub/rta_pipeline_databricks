@@ -27,6 +27,11 @@ CONTROL_SCHEMA = cfg["schemas"]["control"]
 
 # COMMAND ----------
 
+# MAGIC %sql
+# MAGIC CREATE VOLUME IF NOT EXISTS workspace.rta_control.zip_files;
+
+# COMMAND ----------
+
 spark.sql(f"USE CATALOG {CATALOG}")
 
 for schema_name in cfg["schemas"].values():

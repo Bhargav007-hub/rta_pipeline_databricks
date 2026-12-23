@@ -1,4 +1,8 @@
 # Databricks notebook source
+# /// script
+# [tool.databricks.environment]
+# environment_version = "6"
+# ///
 import json, os, smtplib, traceback, uuid
 from email.message import EmailMessage
 from datetime import datetime, timezone
@@ -32,6 +36,9 @@ DIM_INVESTOR = cfg["tables"]["gold_dim_investor"]
 DIM_SCHEME   = cfg["tables"]["gold_dim_scheme"]
 DIM_FOLIO    = cfg["tables"]["gold_dim_folio"]
 FACT_TABLE   = cfg["tables"]["gold_fact_transaction"]
+AGG_TXN_DAILY        = cfg["tables"]["gold_agg_txn_daily"]
+AGG_SCHEME_MONTHLY   = cfg["tables"]["gold_agg_scheme_monthly"]
+AGG_INVESTOR_SUMMARY = cfg["tables"]["gold_agg_investor_summary"]
 ERROR_TABLE  = cfg["tables"]["error_records"]
 LOG_TABLE    = cfg["tables"]["pipeline_logs"]
 ALERT_EMAIL  = cfg["alert_email"].strip()
@@ -262,3 +269,77 @@ def step_load_fact_and_log():
     print(f"fact_transaction count: {fact_cnt}")
 
 run_with_alert(step_load_fact_and_log, "load_fact_and_log")
+
+# COMMAND ----------
+
+# DBTITLE 1,Build gold aggregate tables
+def step_build_aggregates():
+    """Derived aggregate tables, rebuilt (overwrite) from the star schema each run."""
+    base = (
+        spark.table(FACT_TABLE)
+        .join(spark.table(DIM_DATE).select("date_key", "full_date", "year", "month"), "date_key")
+        .join(spark.table(DIM_RTA).select("rta_key", "rta_code"), "rta_key")
+        .join(spark.table(DIM_SCHEME).select("scheme_key", "scheme_code", "scheme_name", "asset_class"), "scheme_key")
+        .join(spark.table(DIM_INVESTOR).select("investor_key", "investor_id", "investor_name", "kyc_status", "city", "state"), "investor_key")
+    )
+
+    # 1. agg_txn_daily - daily transaction rollup per rta / scheme / transaction type
+    agg_txn_daily = (
+        base.groupBy("date_key", "full_date", "rta_code", "scheme_code", "scheme_name", "transaction_type")
+        .agg(
+            F.countDistinct("record_id").alias("txn_count"),
+            F.sum("gross_amount").alias("total_gross_amount"),
+            F.sum("net_amount").alias("total_net_amount"),
+            F.sum("stamp_duty").alias("total_stamp_duty"),
+            F.sum("units").alias("total_units"),
+            F.avg("nav").alias("avg_nav"),
+        )
+        .withColumn("gold_batch_id", F.lit(BATCH_ID))
+        .withColumn("gold_updated_at", F.current_timestamp())
+    )
+    agg_txn_daily.write.format("delta").mode("overwrite").option("overwriteSchema", "true").saveAsTable(AGG_TXN_DAILY)
+
+    # 2. agg_scheme_monthly - monthly scheme flows (units >= 0 => inflow, units < 0 => outflow)
+    _u = F.coalesce(F.col("units"), F.lit(0.0))
+    _g = F.coalesce(F.col("gross_amount"), F.lit(0.0))
+    agg_scheme_monthly = (
+        base
+        .groupBy("year", "month", "scheme_code", "scheme_name", "asset_class")
+        .agg(
+            F.countDistinct("record_id").alias("txn_count"),
+            F.countDistinct("investor_key").alias("investor_count"),
+            F.sum(F.when(_u >= 0, _g).otherwise(F.lit(0.0))).alias("total_inflow_amount"),
+            F.sum(F.when(_u < 0, _g).otherwise(F.lit(0.0))).alias("total_outflow_amount"),
+            F.sum(_u).alias("net_units"),
+            F.sum(F.when(_u > 0, _u).otherwise(F.lit(0.0))).alias("units_purchased"),
+            F.sum(F.when(_u < 0, _u).otherwise(F.lit(0.0))).alias("units_redeemed"),
+            F.avg("nav").alias("avg_nav"),
+        )
+        .withColumn("net_flow_amount", F.col("total_inflow_amount") - F.col("total_outflow_amount"))
+        .withColumn("gold_batch_id", F.lit(BATCH_ID))
+        .withColumn("gold_updated_at", F.current_timestamp())
+    )
+    agg_scheme_monthly.write.format("delta").mode("overwrite").option("overwriteSchema", "true").saveAsTable(AGG_SCHEME_MONTHLY)
+
+    # 3. agg_investor_summary - per-investor activity summary
+    agg_investor_summary = (
+        base.groupBy("investor_key", "investor_id", "investor_name", "kyc_status", "city", "state")
+        .agg(
+            F.countDistinct("record_id").alias("txn_count"),
+            F.countDistinct("scheme_key").alias("scheme_count"),
+            F.min("full_date").alias("first_txn_date"),
+            F.max("full_date").alias("last_txn_date"),
+            F.sum(F.when(_u >= 0, _g).otherwise(F.lit(0.0))).alias("total_invested_amount"),
+            F.sum(F.when(_u < 0, _g).otherwise(F.lit(0.0))).alias("total_redeemed_amount"),
+            F.sum("units").alias("net_units"),
+        )
+        .withColumn("gold_batch_id", F.lit(BATCH_ID))
+        .withColumn("gold_updated_at", F.current_timestamp())
+    )
+    agg_investor_summary.write.format("delta").mode("overwrite").option("overwriteSchema", "true").saveAsTable(AGG_INVESTOR_SUMMARY)
+
+    print(f"agg_txn_daily: {spark.table(AGG_TXN_DAILY).count()} rows")
+    print(f"agg_scheme_monthly: {spark.table(AGG_SCHEME_MONTHLY).count()} rows")
+    print(f"agg_investor_summary: {spark.table(AGG_INVESTOR_SUMMARY).count()} rows")
+
+run_with_alert(step_build_aggregates, "build_aggregates")

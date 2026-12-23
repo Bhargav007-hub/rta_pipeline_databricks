@@ -56,4 +56,13 @@ arch_kfin = [f for f in dbutils.fs.ls(f"{cfg['volumes']['archive']}/KFIN") if no
 assert len(arch_cams) > 0 and len(arch_kfin) > 0, "No archived files found!"
 print(f"[PASS] Test 4: Zero duplicates & archived files verified (CAMS={len(arch_cams)}, KFIN={len(arch_kfin)})")
 
+# Test 5: Gold aggregate tables reconcile with fact
+agg_daily_df  = spark.table(cfg["tables"]["gold_agg_txn_daily"])
+agg_scheme_df = spark.table(cfg["tables"]["gold_agg_scheme_monthly"])
+agg_inv_df    = spark.table(cfg["tables"]["gold_agg_investor_summary"])
+assert (agg_daily_df.agg(F.sum("txn_count").alias("c")).first()["c"] or 0) == fact_df.count(), "agg_txn_daily count mismatch!"
+assert (agg_scheme_df.agg(F.sum("txn_count").alias("c")).first()["c"] or 0) == fact_df.count(), "agg_scheme_monthly count mismatch!"
+assert (agg_inv_df.agg(F.sum("txn_count").alias("c")).first()["c"] or 0) == fact_df.count(), "agg_investor_summary count mismatch!"
+print(f"[PASS] Test 5: Gold aggregates reconcile with fact ({fact_df.count()} txns)")
+
 print("\nALL UNIT TESTS PASSED!")

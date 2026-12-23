@@ -223,8 +223,12 @@ for cfg_row in configs.collect():
             fp = compute_file_fingerprint(f_path)
             if already_processed(src, f_path, fp):
                 print(f"  [SKIP] Already processed: {f_name}")
-                ts_tag = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-                dbutils.fs.mv(f_path, f"{ARCHIVE_VOL}/{src}/{ts_tag}_{f_name}")
+                now_utc = datetime.now(timezone.utc)
+                year_dir, month_dir, ts_tag = now_utc.strftime("%Y"), now_utc.strftime("%m"), now_utc.strftime("%Y%m%d_%H%M%S")
+                archive_dir = f"{ARCHIVE_VOL}/{src}/{year_dir}/{month_dir}"
+                dbutils.fs.mkdirs(archive_dir)
+                archive_dest = f"{archive_dir}/{ts_tag}_{f_name}"
+                dbutils.fs.mv(f_path, archive_dest)
                 continue
 
             if f_name.lower().endswith(".csv"):
@@ -268,8 +272,11 @@ for cfg_row in configs.collect():
             print(f"  [OK] {f_name} -> {rec_count} rows")
 
             # Data Archival: move processed file out of source_files to archive_files
-            ts_tag = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-            archive_dest = f"{ARCHIVE_VOL}/{src}/{ts_tag}_{f_name}"
+            now_utc = datetime.now(timezone.utc)
+            year_dir, month_dir, ts_tag = now_utc.strftime("%Y"), now_utc.strftime("%m"), now_utc.strftime("%Y%m%d_%H%M%S")
+            archive_dir = f"{ARCHIVE_VOL}/{src}/{year_dir}/{month_dir}"
+            dbutils.fs.mkdirs(archive_dir)
+            archive_dest = f"{archive_dir}/{ts_tag}_{f_name}"
             dbutils.fs.mv(f_path, archive_dest)
             print(f"  [ARCHIVED] -> {archive_dest}")
 
